@@ -1,6 +1,7 @@
 package cl.duoc.campuslab.notify.messaging.consumer;
 
 import cl.duoc.campuslab.notify.messaging.dto.BookingEventMessage;
+import cl.duoc.campuslab.notify.monitor.NotificationHistoryService;
 import com.rabbitmq.client.Channel;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -10,6 +11,12 @@ import java.io.IOException;
 
 @Component
 public class VoucherConsumer {
+
+    private final NotificationHistoryService historyService;
+
+    public VoucherConsumer(NotificationHistoryService historyService) {
+        this.historyService = historyService;
+    }
 
     @RabbitListener(
             queues = "${campuslab.rabbitmq.queues.voucher}",
@@ -21,11 +28,9 @@ public class VoucherConsumer {
             Channel channel
     ) throws IOException {
 
-        long deliveryTag =
-                message.getMessageProperties().getDeliveryTag();
+        long deliveryTag = message.getMessageProperties().getDeliveryTag();
 
         try {
-
             System.out.println("VOUCHER recibido:");
             System.out.println("Reserva ID: " + event.getBookingId());
             System.out.println("Estado: " + event.getStatus());
@@ -36,26 +41,39 @@ public class VoucherConsumer {
             System.out.println("Correlation ID: " + event.getCorrelationId());
             System.out.println("Timestamp: " + event.getTimestamp());
 
-            channel.basicAck(deliveryTag, false);
+        } catch (Exception processingError) {
 
-            System.out.println(
-                    "Voucher procesado correctamente. ACK enviado."
+            System.err.println(
+                    "Error procesando Voucher: " + processingError.getMessage()
             );
 
+            // No confirmar como exitoso un procesamiento que fallo.
+            // Si el NACK falla, dejar que la excepcion se propague al contenedor.
+            channel.basicNack(deliveryTag, false, false);
+
+            System.err.println("NACK enviado. Mensaje derivado a DLQ.");
+            saveHistory("NACK", event, processingError.getMessage());
+            return;
+        }
+
+        // La confirmacion se realiza fuera del bloque de procesamiento.
+        // Si falla el ACK, no intentar enviar un NACK sobre el mismo mensaje.
+        channel.basicAck(deliveryTag, false);
+
+        System.out.println("Voucher procesado correctamente. ACK enviado.");
+        saveHistory("ACK", event, "Voucher procesado correctamente.");
+    }
+
+    private void saveHistory(
+            String result,
+            BookingEventMessage event,
+            String detail
+    ) {
+        try {
+            historyService.record("VOUCHER", result, event, detail);
         } catch (Exception e) {
-
             System.err.println(
-                    "Error procesando voucher: " + e.getMessage()
-            );
-
-            channel.basicNack(
-                    deliveryTag,
-                    false,
-                    false
-            );
-
-            System.err.println(
-                    "NACK enviado. Mensaje derivado a DLQ."
+                    "No se pudo registrar historial VOUCHER: " + e.getMessage()
             );
         }
     }
